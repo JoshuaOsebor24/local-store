@@ -20,25 +20,54 @@ async function seed() {
 
     // Drop old tables in correct order
     await client.query(`
+      DROP TABLE IF EXISTS saved_stores CASCADE;
       DROP TABLE IF EXISTS product_variants CASCADE;
       DROP TABLE IF EXISTS products CASCADE;
       DROP TABLE IF EXISTS stores CASCADE;
+      DROP TABLE IF EXISTS users CASCADE;
     `);
 
     // Recreate tables
     await client.query(`
+      CREATE TABLE users (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        phone_number TEXT,
+        is_admin BOOLEAN NOT NULL DEFAULT false,
+        premium_status BOOLEAN NOT NULL DEFAULT false,
+        roles TEXT[] NOT NULL DEFAULT ARRAY['user']::TEXT[],
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
       CREATE TABLE stores (
         id SERIAL PRIMARY KEY,
+        owner_id INT REFERENCES users(id) ON DELETE SET NULL,
         store_name TEXT NOT NULL,
         category TEXT,
         address TEXT,
+        state TEXT,
+        country TEXT,
         latitude NUMERIC,
         longitude NUMERIC,
         phone_number TEXT,
-        verified BOOLEAN DEFAULT false,
-        subscription_tier INT DEFAULT 1,
-        image_url TEXT
+        verified BOOLEAN NOT NULL DEFAULT false,
+        subscription_tier INT NOT NULL DEFAULT 1,
+        image_url TEXT,
+        header_images JSONB NOT NULL DEFAULT '[]'::jsonb,
+        description TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+    `);
+
+    await client.query(`
+      CREATE UNIQUE INDEX users_email_lower_unique_idx ON users (LOWER(email));
+      CREATE UNIQUE INDEX stores_owner_unique_idx
+      ON stores (owner_id)
+      WHERE owner_id IS NOT NULL;
     `);
 
     await client.query(`
@@ -47,7 +76,9 @@ async function seed() {
         store_id INT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
         product_name TEXT NOT NULL,
         description TEXT,
-        image_url TEXT
+        image_url TEXT,
+        tags TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `);
 
@@ -57,63 +88,86 @@ async function seed() {
         product_id INT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
         variant_name TEXT,
         price NUMERIC(10,2) NOT NULL,
-        stock_quantity INT DEFAULT 0,
-        in_stock BOOLEAN DEFAULT true
+        stock_quantity INT NOT NULL DEFAULT 0,
+        in_stock BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE saved_stores (
+        id SERIAL PRIMARY KEY,
+        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        store_id INT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (user_id, store_id)
       );
     `);
 
     // Insert stores
     await client.query(`
       INSERT INTO stores
-        (id, store_name, category, address, latitude, longitude, phone_number, verified, subscription_tier, image_url)
+        (id, store_name, category, address, state, country, latitude, longitude, phone_number, verified, subscription_tier, image_url, description)
       VALUES
         (
           1,
           'Green Valley Market',
           'Grocery',
           '12 Oak St',
+          'Lagos',
+          'Nigeria',
           6.530597,
           3.378587,
           '555-101-0001',
           true,
           1,
-          'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=1200&q=80'
+          'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=1200&q=80',
+          'Everyday essentials, pantry staples, and fresh produce in one quick neighborhood stop.'
         ),
         (
           2,
           'Sunrise Bakery',
           'Bakery',
           '9 Morning Dr',
+          'Lagos',
+          'Nigeria',
           6.533494,
           3.384303,
           '555-101-0010',
           true,
           1,
-          'https://images.unsplash.com/photo-1517433670267-08bbd4be890f?auto=format&fit=crop&w=1200&q=80'
+          'https://images.unsplash.com/photo-1517433670267-08bbd4be890f?auto=format&fit=crop&w=1200&q=80',
+          'Fresh loaves, pastries, and warm snacks prepared throughout the day.'
         ),
         (
           3,
           'FreshMart Express',
           'Grocery',
           '21 Palm Ave',
+          'Lagos',
+          'Nigeria',
           6.527200,
           3.376900,
           '555-101-0011',
           true,
           1,
-          'https://images.unsplash.com/photo-1488459716781-31db52582fe9?auto=format&fit=crop&w=1200&q=80'
+          'https://images.unsplash.com/photo-1488459716781-31db52582fe9?auto=format&fit=crop&w=1200&q=80',
+          'Fast grocery pickup with fresh fruit, chilled drinks, and dinner basics.'
         ),
         (
           4,
           'Home Comforts',
           'Home',
           '4 Queen St',
+          'Lagos',
+          'Nigeria',
           6.521300,
           3.381400,
           '555-101-0012',
           false,
           1,
-          'https://images.unsplash.com/photo-1505693416388-ac5ce068fe85?auto=format&fit=crop&w=1200&q=80'
+          'https://images.unsplash.com/photo-1505693416388-ac5ce068fe85?auto=format&fit=crop&w=1200&q=80',
+          'Homeware picks and soft furnishings for everyday comfort.'
         );
     `);
 
@@ -192,9 +246,11 @@ async function seed() {
 
     // Reset sequences
     await client.query(`
-      SELECT setval('stores_id_seq', (SELECT MAX(id) FROM stores));
-      SELECT setval('products_id_seq', (SELECT MAX(id) FROM products));
-      SELECT setval('product_variants_id_seq', (SELECT MAX(id) FROM product_variants));
+      SELECT setval('users_id_seq', COALESCE((SELECT MAX(id) FROM users), 1), true);
+      SELECT setval('stores_id_seq', COALESCE((SELECT MAX(id) FROM stores), 1), true);
+      SELECT setval('products_id_seq', COALESCE((SELECT MAX(id) FROM products), 1), true);
+      SELECT setval('product_variants_id_seq', COALESCE((SELECT MAX(id) FROM product_variants), 1), true);
+      SELECT setval('saved_stores_id_seq', COALESCE((SELECT MAX(id) FROM saved_stores), 1), true);
     `);
 
     await client.query("COMMIT");

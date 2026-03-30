@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import nextDynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Suspense,
@@ -11,26 +10,40 @@ import {
   useRef,
   useState,
 } from "react";
-import { getApiBase } from "../lib/apiBase";
-
-const HomeMap = nextDynamic(() => import("../components/HomeMap"), {
-  ssr: false,
-});
+import EmptyState from "../components/EmptyState";
+import ErrorBoundary from "../components/ErrorBoundary";
+import InlineNotice from "../components/InlineNotice";
+import TextField from "../components/TextField";
+import { apiRequest, getApiBase } from "../lib/apiBase";
+import { navigateBackOrFallback } from "../lib/backNavigation";
+import {
+  logDevFailure,
+  logDevInfo,
+  logDevStart,
+  logDevSuccess,
+} from "../lib/devLogger";
+import { prefetchStorePageData } from "../lib/stores";
+import {
+  buildGoogleMapsDirectionsUrl,
+  buildStorePreviewHref,
+} from "../lib/storeMapLinks";
 
 type SearchResult = {
   id: number;
   storeId?: number | string | null;
   store_id?: number | string | null;
   storeid?: number | string | null;
-  price: number | string;
+  price?: number | string | null;
   distance?: string | null;
   distance_km?: number | null;
   store_name?: string;
   store?: string | { id?: number | string };
   verified?: boolean;
   rating?: string | number | null;
+  category?: string | null;
   product_name?: string;
   product?: string;
+  description?: string | null;
   variant?: string | null;
   variant_name?: string | null;
   specification?: string | null;
@@ -42,19 +55,236 @@ type SearchResult = {
   image_url?: string | null;
   latitude?: string | number | null;
   longitude?: string | number | null;
+  match_source?: "store" | "product" | "variant" | null;
 };
+
+function normalizeSearchQuery(value: string) {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+const MIN_QUERY_LEN = 2;
+const SEARCH_DEBOUNCE_MS = 350;
+const SEARCH_RESULTS_LIMIT = 24;
+
+function resolveStoreId(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+
+  if (typeof value === "string" && value.trim()) {
+    return value.trim();
+  }
+
+  return null;
+}
+
+function SearchResultsSection({
+  activeId,
+  cardRefs,
+  error,
+  handleOpenStore,
+  handleShowOnMap,
+  loading,
+  normalizedResults,
+  setActiveId,
+  showEmptyState,
+  tooShort,
+  warmStorePage,
+}: {
+  activeId: number | string | null;
+  cardRefs: React.MutableRefObject<Record<string, HTMLDivElement | null>>;
+  error: string;
+  handleOpenStore: (storeId: string | number) => void;
+  handleShowOnMap: (result: {
+    storeId: number | string;
+    latitude?: string | number | null;
+    longitude?: string | number | null;
+  }) => void;
+  loading: boolean;
+  normalizedResults: Array<{
+    distance?: string;
+    image: string;
+    latitude?: string | number | null;
+    longitude?: string | number | null;
+    price?: string | number | null;
+    priceLabel: string;
+    product: string;
+    rating?: string | number | null;
+    stock: string;
+    stockColor: string;
+    store: string;
+    storeId: string | number;
+    verified?: boolean;
+  }>;
+  setActiveId: (value: number | string | null) => void;
+  showEmptyState: boolean;
+  tooShort: boolean;
+  warmStorePage: (storeId: string | number) => void;
+}) {
+  if (loading && normalizedResults.length === 0) {
+    return (
+      <EmptyState
+        title="Loading..."
+        className="rounded-2xl border border-white/10 bg-[#111827]/95 p-5 shadow-xl"
+      />
+    );
+  }
+
+  if (error && normalizedResults.length === 0) {
+    return (
+      <InlineNotice className="rounded-2xl bg-[#111827]/95 p-4 text-center shadow-xl">
+        Couldn’t load results
+      </InlineNotice>
+    );
+  }
+
+  if (tooShort) {
+    return (
+      <EmptyState
+        title="Keep typing to search..."
+        className="rounded-2xl border border-white/10 bg-[#111827]/95 p-5 shadow-xl"
+      />
+    );
+  }
+
+  if (showEmptyState) {
+    return (
+      <EmptyState
+        title="No results found"
+        className="rounded-2xl border border-white/10 bg-[#111827]/95 p-5 shadow-xl"
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {normalizedResults.map((item, index) => (
+        <div
+          key={`${item.store}-${item.product}-${item.storeId}-${index}`}
+          className={`fade-slide-card rounded-[24px] border border-white/10 p-5 shadow-[0_14px_36px_rgba(0,0,0,0.35)] backdrop-blur-sm transition transform active:scale-[0.98] ${
+            String(activeId) === String(item.storeId)
+              ? "border-blue-400/70 shadow-[0_18px_38px_rgba(37,99,235,0.35)]"
+              : "border-white/10"
+          } ${index === 0 ? "bg-[#111827]/95" : "bg-[#0f172a]/92"}`}
+          style={{ animationDelay: `${index * 90}ms` }}
+          onClick={() => {
+            setActiveId(item.storeId);
+          }}
+          ref={(el) => {
+            cardRefs.current[String(item.storeId)] = el;
+          }}
+        >
+          <div className="flex gap-4">
+            <div className="h-20 w-20 flex-shrink-0 overflow-hidden rounded-2xl bg-slate-800">
+              <img
+                src={item.image}
+                alt={item.product || item.store}
+                loading="lazy"
+                className="h-full w-full object-cover"
+              />
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="rounded-full bg-blue-500/15 px-3 py-1 text-sm font-bold text-blue-300">
+                  {item.priceLabel}
+                </span>
+
+                {item.distance ? (
+                  <span className="text-xs font-medium text-slate-400">
+                    {item.distance}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="mb-1 flex items-center gap-2">
+                <span className="truncate text-[15px] font-semibold text-white">
+                  {item.store}
+                </span>
+
+                {item.verified && (
+                  <span className="text-sm text-blue-400">✔</span>
+                )}
+
+                {item.rating ? (
+                  <span className="ml-auto whitespace-nowrap text-xs font-semibold text-slate-300">
+                    ⭐ {item.rating}
+                  </span>
+                ) : null}
+              </div>
+
+              <p className="mb-2 line-clamp-2 text-sm text-slate-400">
+                {item.product}
+              </p>
+
+              <div className="mb-3 flex items-center gap-2">
+                <div className={`h-2 w-2 rounded-full ${item.stockColor}`} />
+                <span className="text-xs font-medium text-slate-400">
+                  {item.stock}
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                <Link
+                  href={`/store/${item.storeId}`}
+                  onMouseEnter={() => warmStorePage(item.storeId)}
+                  onFocus={() => warmStorePage(item.storeId)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    handleOpenStore(item.storeId);
+                  }}
+                  className="block w-full rounded-xl bg-[#2563EB] px-4 py-3 text-center text-sm font-semibold leading-none text-white transition hover:bg-[#1D4ED8]"
+                >
+                  View Store
+                </Link>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleShowOnMap(item);
+                    }}
+                    className="rounded-xl bg-white/10 px-3 py-2.5 text-sm font-semibold leading-none text-white transition hover:bg-white/15 active:scale-[0.98]"
+                  >
+                    Show on map
+                  </button>
+                  {buildGoogleMapsDirectionsUrl(item) ? (
+                    <a
+                      href={buildGoogleMapsDirectionsUrl(item) || "#"}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                      }}
+                      className="rounded-xl bg-blue-500/20 px-3 py-2.5 text-center text-sm font-semibold leading-none text-blue-100 transition hover:bg-blue-500/25 active:scale-[0.98]"
+                    >
+                      Get directions
+                    </a>
+                  ) : (
+                    <span className="rounded-xl bg-slate-800/70 px-3 py-2.5 text-center text-sm font-semibold leading-none text-slate-400">
+                      Pin needed
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function SearchPageContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  // TEMP: force API base for debugging
-  const apiBase = "http://localhost:5050";
-
-  const initialQuery =
-    searchParams.get("q") ||
+  const initialQuery = normalizeSearchQuery(
     searchParams.get("query") ||
-    searchParams.get("product") ||
-    "Fanta";
+      searchParams.get("q") ||
+      searchParams.get("product") ||
+      "",
+  );
   const [searchTerm, setSearchTerm] = useState(initialQuery);
   const [query, setQuery] = useState(initialQuery); // committed term after debounce/submit
 
@@ -62,7 +292,7 @@ function SearchPageContent() {
   const urlLng = searchParams.get("lng");
 
   const [results, setResults] = useState<SearchResult[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [lastCompletedQuery, setLastCompletedQuery] = useState("");
   // Start with a sensible default so we always send coords for distance calc
@@ -79,7 +309,13 @@ function SearchPageContent() {
   const fetchController = useRef<AbortController | null>(null);
   const debounceTimer = useRef<NodeJS.Timeout | null>(null);
   const activeRequestId = useRef(0);
-  const resultsRef = useRef<SearchResult[]>([]);
+  const searchCacheRef = useRef(new Map<string, SearchResult[]>());
+
+  const buildSearchCacheKey = useCallback(
+    (term: string, location: { lat: number; lng: number }) =>
+      `${term.toLowerCase()}::${location.lat.toFixed(3)}::${location.lng.toFixed(3)}`,
+    [],
+  );
 
   const getRecentSearches = useCallback(() => {
     if (typeof window === "undefined") return [];
@@ -96,7 +332,7 @@ function SearchPageContent() {
   const saveRecentSearch = useCallback(
     (term: string) => {
       if (typeof window === "undefined") return;
-      const trimmed = term.trim();
+      const trimmed = normalizeSearchQuery(term);
       if (!trimmed) return;
       const current = getRecentSearches().filter(
         (item) => item.toLowerCase() !== trimmed.toLowerCase(),
@@ -108,12 +344,12 @@ function SearchPageContent() {
     [getRecentSearches],
   );
 
-  // commit search term with debounce
   useEffect(() => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
     debounceTimer.current = setTimeout(() => {
-      setQuery(searchTerm);
-    }, 400);
+      const nextQuery = normalizeSearchQuery(searchTerm);
+      setQuery((currentQuery) => (currentQuery === nextQuery ? currentQuery : nextQuery));
+    }, SEARCH_DEBOUNCE_MS);
     return () => {
       if (debounceTimer.current) clearTimeout(debounceTimer.current);
     };
@@ -121,7 +357,7 @@ function SearchPageContent() {
 
   useEffect(() => {
     setSearchTerm(initialQuery);
-    setQuery(initialQuery);
+    setQuery(normalizeSearchQuery(initialQuery));
   }, [initialQuery]);
 
   // Track viewport height after mount to avoid hydration mismatch
@@ -218,11 +454,6 @@ function SearchPageContent() {
     setRecentSearches(getRecentSearches());
   }, [getRecentSearches]);
 
-  // keep a live ref of results for error decisions
-  useEffect(() => {
-    resultsRef.current = results;
-  }, [results]);
-
   useEffect(() => {
     if (urlLat && urlLng) {
       const parsedLat = parseFloat(urlLat);
@@ -251,11 +482,10 @@ function SearchPageContent() {
     );
   }, [urlLat, urlLng]);
 
-  const MIN_QUERY_LEN = 3;
-
   useEffect(() => {
     const fetchResults = async () => {
-      const trimmed = query.trim();
+      const trimmed = normalizeSearchQuery(query);
+
       if (!trimmed) {
         if (fetchController.current) {
           fetchController.current.abort();
@@ -264,6 +494,7 @@ function SearchPageContent() {
         setResults([]);
         setLastCompletedQuery("");
         setLoading(false);
+        setError("");
         return;
       }
 
@@ -279,110 +510,106 @@ function SearchPageContent() {
         return;
       }
 
-      const requestId = ++activeRequestId.current;
-      try {
-        setLoading(true);
-        setError("");
+      const cacheKey = buildSearchCacheKey(trimmed, userLocation);
+      const cachedResults = searchCacheRef.current.get(cacheKey);
 
-        // cancel previous
+      if (cachedResults) {
+        setResults(cachedResults);
+        setLastCompletedQuery(trimmed);
+        setLoading(false);
+        setError("");
+        logDevInfo("search", "cache hit", {
+          query: trimmed,
+          cacheKey,
+          result_count: cachedResults.length,
+        });
+        return;
+      }
+
+      const requestId = ++activeRequestId.current;
+      const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+      try {
+        setError("");
+        setResults([]);
+        setLastCompletedQuery("");
+
         if (fetchController.current) {
           fetchController.current.abort();
         }
         const controller = new AbortController();
         fetchController.current = controller;
+        setLoading(true);
 
         const params = new URLSearchParams();
-        params.set("query", query);
+        params.set("query", trimmed);
         params.set("lat", String(userLocation.lat));
         params.set("lng", String(userLocation.lng));
+        params.set("limit", String(SEARCH_RESULTS_LIMIT));
+        const requestPath = `/search?${params.toString()}`;
 
-        const fallbackParams = new URLSearchParams();
-        fallbackParams.set("product", query);
-        fallbackParams.set("lat", String(userLocation.lat));
-        fallbackParams.set("lng", String(userLocation.lng));
-
-        const timeoutId = setTimeout(() => controller.abort("timeout"), 15000);
-        let lastError: string | null = null;
-
-        const firstUrl = `${apiBase}/search?${params.toString()}`;
-        const fallbackUrl = `${apiBase}/search?${fallbackParams.toString()}`;
-        console.log("FETCH URL:", firstUrl, { requestId, query });
-        console.log("FETCH DEBUG", {
-          apiBase,
-          firstUrl,
-          fallbackUrl,
+        logDevStart("search", "request", {
+          query: trimmed,
           requestId,
-          query,
+          requestPath,
+          requestUrl: `${getApiBase()}${requestPath}`,
+          source: "search-page",
         });
 
+        let lastError: string | null = null;
+
         try {
-          let response = await fetch(firstUrl, {
+          const result = await apiRequest<{
+            message?: string;
+            results?: SearchResult[];
+          }>(requestPath, {
+            requestKind: "search",
             signal: controller.signal,
-            cache: "no-store",
           });
-          console.debug("Search fetch status", {
-            url: firstUrl,
-            status: response.status,
-            ok: response.ok,
+          const responseDurationMs =
+            (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt;
+          const data = result.success ? result.data : undefined;
+          const resultCount = Array.isArray(data?.results) ? data.results.length : 0;
+
+          logDevSuccess("search", "response", {
+            query: trimmed,
             requestId,
+            requestUrl: result.url,
+            status: result.status,
+            duration_ms: Number(responseDurationMs.toFixed(1)),
+            result_count: resultCount,
           });
 
-          if (!response.ok) {
-            response = await fetch(fallbackUrl, {
-              signal: controller.signal,
-              cache: "no-store",
-            });
-            console.debug("Search fallback status", {
-              url: fallbackUrl,
-              status: response.status,
-              ok: response.ok,
-              requestId,
-            });
+          if (!result.success) {
+            throw new Error(result.error);
           }
-
-          if (!response.ok) {
-            const text = await response.text();
-            lastError = `Search failed: ${response.status}`;
-            console.debug("SEARCH non-OK", {
-              status: response.status,
-              firstUrl,
-              fallbackUrl,
-              body: text,
-              requestId,
-            });
-            throw new Error(lastError);
-          }
-
-          const data = await response.json();
-          console.log("RESPONSE:", data);
 
           if (!data || !Array.isArray(data.results)) {
             if (requestId === activeRequestId.current) {
-              console.debug("Invalid response format", { requestId, data });
               setResults([]);
+              setLastCompletedQuery(trimmed);
+              setError("");
             }
             return;
           }
 
           const arr = data.results;
-          console.log("RESULT COUNT:", arr.length, {
-            requestId,
-            sample: arr.slice(0, 2),
-          });
           if (requestId === activeRequestId.current) {
+            searchCacheRef.current.set(cacheKey, arr);
             setResults(arr);
-            console.debug("setResults", { requestId, count: arr.length });
-            setLastCompletedQuery(query);
-            saveRecentSearch(query);
+            setLastCompletedQuery(trimmed);
+            saveRecentSearch(trimmed);
             setError("");
+            logDevSuccess("search", "results", {
+              query: trimmed,
+              requestId,
+              result_count: arr.length,
+              requestUrl: result.url,
+              status: result.status,
+            });
           }
         } catch (err) {
           if (err instanceof DOMException && err.name === "AbortError") {
-            console.debug("Search fetch aborted", {
-              requestId,
-              reason: err.name,
-              message: err.message,
-            });
             if (requestId === activeRequestId.current) {
               setLoading(false);
             }
@@ -392,54 +619,28 @@ function SearchPageContent() {
             err instanceof Error ? err.message : lastError || String(err);
           lastError = message || lastError;
           if (requestId === activeRequestId.current) {
-            console.log("SET ERROR SOURCE: search/page.tsx fetch-error", {
+            setError("Couldn't load results. Try again.");
+            logDevFailure("search", "request", lastError, {
               requestId,
-              error: lastError,
-            });
-            console.log("SEARCH CATCH", {
-              requestId,
-              error: err,
-              name: err instanceof Error ? err.name : undefined,
-              message: err instanceof Error ? err.message : String(err),
-              firstUrl,
-              fallbackUrl,
-            });
-            setError(`SEARCH ERROR: ${err instanceof Error ? err.message : String(err)}`);
-            console.warn("setError: fetch failed", {
-              requestId,
-              error: lastError,
+              query: trimmed,
             });
           }
         } finally {
-          clearTimeout(timeoutId);
           if (requestId === activeRequestId.current) {
             fetchController.current = null;
             setLoading(false);
-            console.debug("setLoading(false)", { requestId });
           }
         }
         return;
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
-          // ignore aborts (typing / debounce)
-          console.debug("setLoading(false) abort", {
-            requestId: activeRequestId.current,
-          });
           setLoading(false);
           return;
         }
-        console.error(err);
-        console.log("SET ERROR SOURCE: search/page.tsx outer-catch", {
-          err: err instanceof Error ? err.message : err,
+        logDevFailure("search", "request", err, {
+          query,
         });
-        console.log("SEARCH CATCH outer", {
-          requestId: activeRequestId.current,
-          error: err,
-          name: err instanceof Error ? err.name : undefined,
-          message: err instanceof Error ? err.message : String(err),
-        });
-        setError(`SEARCH ERROR: ${err instanceof Error ? err.message : String(err)}`);
-        console.warn("setError: outer catch", { err });
+        setError("Couldn't load results. Try again.");
       } finally {
         fetchController.current = null;
       }
@@ -448,10 +649,11 @@ function SearchPageContent() {
     fetchResults();
 
     // keep URL in sync without causing extra fetches
-    if (query.trim()) {
-      router.replace(`/search?q=${encodeURIComponent(query.trim())}`);
+    const normalizedQuery = normalizeSearchQuery(query);
+    if (normalizedQuery && normalizedQuery !== initialQuery) {
+      router.replace(`/search?query=${encodeURIComponent(normalizedQuery)}`);
     }
-  }, [query, userLocation, saveRecentSearch, router, apiBase]);
+  }, [buildSearchCacheKey, initialQuery, query, userLocation, saveRecentSearch, router]);
 
   const normalizedResults = useMemo(() => {
     const computeFallbackDistance = (
@@ -492,14 +694,20 @@ function SearchPageContent() {
           ? item.product_name
           : typeof item.product === "string"
             ? item.product
-            : query;
+            : "";
+
+      const matchSource = item.match_source || "product";
 
       const variantText =
         item.variant || item.variant_name || item.specification || "";
 
-      const productLine = variantText
-        ? `${productName} • ${variantText}`
-        : productName;
+      const productLine = productName
+        ? variantText
+          ? `${productName} • ${variantText}`
+          : productName
+        : item.category
+          ? `${item.category} store`
+          : "Store match";
 
       const quantity =
         typeof item.quantity === "number"
@@ -527,6 +735,15 @@ function SearchPageContent() {
       } else if (typeof item.stock === "string") {
         stockText = item.stock;
         stockColor = item.stockColor || "bg-green-500";
+      } else if (matchSource === "variant") {
+        stockText = "Variant match";
+        stockColor = "bg-blue-400";
+      } else if (matchSource === "product") {
+        stockText = "Product match";
+        stockColor = "bg-blue-400";
+      } else {
+        stockText = "Store match";
+        stockColor = "bg-blue-400";
       }
 
       const storeId =
@@ -542,11 +759,19 @@ function SearchPageContent() {
       return {
         id: storeId,
         storeId,
-        price: item.price ?? "—",
+        price:
+          item.price !== undefined && item.price !== null && item.price !== ""
+            ? item.price
+            : null,
+        priceLabel:
+          item.price !== undefined && item.price !== null && item.price !== ""
+            ? `₦${Number(item.price).toLocaleString()}`
+            : "Store",
         store: storeName,
         verified: Boolean(item.verified),
         rating: item.rating || "",
         product: productLine,
+        matchSource,
         stock: stockText,
         stockColor,
         latitude: item.latitude,
@@ -563,7 +788,7 @@ function SearchPageContent() {
     });
 
     return mapped;
-  }, [results, query, userLocation]);
+  }, [results, userLocation]);
 
   useEffect(() => {
     if (!activeId) return;
@@ -573,14 +798,55 @@ function SearchPageContent() {
     }
   }, [activeId]);
 
+  const normalizedQuery = normalizeSearchQuery(query);
   const tooShort =
-    query.trim().length > 0 && query.trim().length < MIN_QUERY_LEN;
+    normalizedQuery.length > 0 && normalizedQuery.length < MIN_QUERY_LEN;
   const showEmptyState =
     !loading &&
     !error &&
     !tooShort &&
-    lastCompletedQuery === query &&
+    lastCompletedQuery === normalizedQuery &&
     normalizedResults.length === 0;
+  const handleBack = useCallback(() => {
+    navigateBackOrFallback(router, "/");
+  }, [router]);
+  const handleShowOnMap = useCallback(
+    (result: {
+      storeId: number | string;
+      latitude?: string | number | null;
+      longitude?: string | number | null;
+    }) => {
+      router.push(buildStorePreviewHref(result));
+    },
+    [router],
+  );
+
+  const warmStorePage = useCallback(
+    (storeId: string | number) => {
+      void prefetchStorePageData(storeId);
+      router.prefetch(`/store/${storeId}`);
+    },
+    [router],
+  );
+
+  const handleOpenStore = useCallback(
+    (storeId: string | number) => {
+      const normalizedStoreId = resolveStoreId(storeId);
+
+      if (!normalizedStoreId) {
+        setError("Couldn’t load results");
+        logDevFailure("search", "navigation", "Missing store id", {
+          storeId,
+        });
+        return;
+      }
+
+      void prefetchStorePageData(normalizedStoreId);
+      router.prefetch(`/store/${normalizedStoreId}`);
+      router.push(`/store/${normalizedStoreId}`);
+    },
+    [router],
+  );
 
   return (
     <main
@@ -591,59 +857,63 @@ function SearchPageContent() {
           : { height: "100vh" }
       }
     >
-      {/* Real map */}
-      {/* <div className="absolute inset-0 z-0">
-        <HomeMap
-          searchQuery={query}
-          onlySearchResults
-          userLocation={userLocation}
-          focusStoreId={activeId}
-          activeStoreId={activeId}
-          onStoreSelect={(store) => {
-            setActiveId(store.id);
-            router.push(`/store/${store.id}`);
-          }}
-        />
-      </div> */}
-
       <div className="pointer-events-none absolute inset-0 z-10 bg-gradient-to-b from-[#1a2450]/35 via-[#1a2450]/12 to-[#0f172a]/50 transition-opacity duration-300" />
 
       {/* Sticky Search Bar */}
       <div
-        className="sticky top-0 z-30 px-4 pt-4"
+        className="sticky top-0 z-30 px-4 pt-4 sm:px-5"
         style={{
           transform: `translateY(${isScrolled ? "0px" : "0px"})`,
           transition: "transform 280ms ease, box-shadow 280ms ease",
         }}
       >
         <div
-          className={`backdrop-blur-xl bg-white/10 border border-white/10 rounded-2xl flex items-center gap-3 px-3 py-3 transition-shadow ${
+          className={`backdrop-blur-xl bg-white/10 border border-white/10 rounded-2xl flex items-center gap-3 px-3.5 py-3.5 transition-shadow ${
             isScrolled
               ? "shadow-[0_16px_36px_rgba(0,0,0,0.45)]"
               : "shadow-[0_10px_26px_rgba(0,0,0,0.25)]"
           }`}
         >
           <button
-            onClick={() => router.push("/")}
+            type="button"
+            onClick={handleBack}
             className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-white active:scale-95 transition"
           >
             ←
           </button>
-          <input
+          <TextField
+            id="search-page-query"
+            label="Search products or stores"
+            hideLabel
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                setQuery(searchTerm);
+            onChange={(nextValue) => {
+              const normalizedNextValue = normalizeSearchQuery(nextValue);
+              setSearchTerm(nextValue);
+              if (normalizedNextValue.length >= MIN_QUERY_LEN) {
+                const cacheKey = buildSearchCacheKey(normalizedNextValue, userLocation);
+                setLoading(!searchCacheRef.current.has(cacheKey));
+              } else {
+                setLoading(false);
+              }
+              logDevInfo("search", "query changed", {
+                query: normalizedNextValue,
+                source: "search-page",
+              });
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                setQuery(normalizeSearchQuery(searchTerm));
               }
             }}
-            className="flex-1 rounded-xl bg-white/5 px-3 py-2 text-white placeholder:text-slate-400 focus:outline-none"
             placeholder="Search products or stores"
+            containerClassName="flex-1 space-y-0"
+            shellClassName="rounded-xl border-0 bg-white/5 px-3.5 py-2.5 shadow-none focus-within:bg-white/5 focus-within:shadow-none"
+            inputClassName="text-white placeholder:text-slate-400"
           />
         </div>
       </div>
 
-      <div className="relative z-20 mt-4 px-5 space-y-3">
+      <div className="relative z-20 mt-4 space-y-3 px-4 sm:px-5">
         {recentSearches.length > 0 && (
           <div className="rounded-2xl border border-white/10 bg-[#111827]/90 px-4 py-3.5 shadow-lg">
             <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
@@ -679,7 +949,7 @@ function SearchPageContent() {
       {/* Results */}
       <div
         id="resultsScroll"
-        className="relative z-20 mt-3 overflow-y-auto px-5 pb-12 pt-5 pr-3 bg-[#0b1220]/95 scroll-smooth border border-white/10 rounded-t-3xl shadow-[0_-16px_40px_rgba(0,0,0,0.55)] backdrop-blur-md space-y-3"
+        className="relative z-20 mt-3 overflow-y-auto rounded-t-3xl border border-white/10 bg-[#0b1220]/95 px-4 pb-12 pt-5 pr-3 shadow-[0_-16px_40px_rgba(0,0,0,0.55)] backdrop-blur-md scroll-smooth space-y-3 sm:px-5"
         style={{
           height: viewportHeight
             ? `calc(${viewportHeight}px - 170px)`
@@ -690,122 +960,26 @@ function SearchPageContent() {
         }}
         onScroll={(e) => setIsScrolled(e.currentTarget.scrollTop > 6)}
       >
-        {loading && results.length === 0 ? (
-          <div className="space-y-3">
-            {[1, 2, 3].map((item) => (
-              <div
-                key={item}
-                className="rounded-[24px] border border-white/10 bg-[#0f172a]/92 p-4 shadow-[0_14px_36px_rgba(0,0,0,0.35)] shimmer"
-              >
-                <div className="flex gap-4">
-                  <div className="h-20 w-20 rounded-2xl bg-slate-700/70" />
-                  <div className="flex-1 space-y-3">
-                    <div className="h-4 w-24 rounded bg-slate-700/70" />
-                    <div className="h-4 w-40 rounded bg-slate-700/70" />
-                    <div className="h-3 w-32 rounded bg-slate-700/70" />
-                    <div className="h-9 w-full rounded-xl bg-slate-700/70" />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : error && normalizedResults.length === 0 ? (
-          <div className="rounded-2xl border border-red-400/20 bg-[#111827]/95 p-4 text-center text-red-300 shadow-xl">
-            {error}
-          </div>
-        ) : tooShort ? (
-          <div className="rounded-2xl border border-white/10 bg-[#111827]/95 p-5 text-center text-slate-300 shadow-xl">
-            Keep typing to search…
-          </div>
-        ) : showEmptyState ? (
-          <div className="rounded-2xl border border-white/10 bg-[#111827]/95 p-5 text-center text-slate-300 shadow-xl">
-            No results found for &ldquo;{query}&rdquo;.
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {normalizedResults.map((item, index) => (
-              <div
-                key={`${item.store}-${item.product}-${item.storeId}-${index}`}
-                className={`fade-slide-card rounded-[24px] border border-white/10 p-4 shadow-[0_14px_36px_rgba(0,0,0,0.35)] backdrop-blur-sm transition transform active:scale-[0.98] ${
-                  String(activeId) === String(item.storeId)
-                    ? "border-blue-400/70 shadow-[0_18px_38px_rgba(37,99,235,0.35)]"
-                    : "border-white/10"
-                } ${index === 0 ? "bg-[#111827]/95" : "bg-[#0f172a]/92"}`}
-                style={{ animationDelay: `${index * 90}ms` }}
-                onClick={() => {
-                  setActiveId(item.storeId);
-                }}
-                ref={(el) => {
-                  cardRefs.current[String(item.storeId)] = el;
-                }}
-              >
-                <div className="flex gap-4">
-                  <div className="h-20 w-20 flex-shrink-0 overflow-hidden rounded-2xl bg-slate-800">
-                    <img
-                      src={item.image}
-                      alt={item.product}
-                      loading="lazy"
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <span className="rounded-full bg-blue-500/15 px-3 py-1 text-sm font-bold text-blue-300">
-                        ₦{item.price}
-                      </span>
-
-                      {item.distance ? (
-                        <span className="text-xs font-medium text-slate-400">
-                          {item.distance}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    <div className="mb-1 flex items-center gap-2">
-                      <span className="truncate text-[15px] font-semibold text-white">
-                        {item.store}
-                      </span>
-
-                      {item.verified && (
-                        <span className="text-sm text-blue-400">✔</span>
-                      )}
-
-                      {item.rating ? (
-                        <span className="ml-auto whitespace-nowrap text-xs font-semibold text-slate-300">
-                          ⭐ {item.rating}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    <p className="mb-2 line-clamp-2 text-sm text-slate-400">
-                      {item.product}
-                    </p>
-
-                    <div className="mb-3 flex items-center gap-2">
-                      <div
-                        className={`h-2 w-2 rounded-full ${item.stockColor}`}
-                      />
-                      <span className="text-xs font-medium text-slate-400">
-                        {item.stock}
-                      </span>
-                    </div>
-
-                    <Link
-                      href={`/store/${item.storeId}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                      }}
-                      className="block w-full rounded-xl bg-[#2563EB] py-2.5 text-center text-sm font-semibold text-white transition hover:bg-[#1D4ED8]"
-                    >
-                      View Store
-                    </Link>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+        <ErrorBoundary
+          sectionName="search-results"
+          title="Results couldn’t be loaded."
+          body="Try refreshing. You can still edit your search."
+          resetKey={`${normalizedQuery}:${normalizedResults.length}:${loading}:${error}`}
+        >
+          <SearchResultsSection
+            activeId={activeId}
+            cardRefs={cardRefs}
+            error={error}
+            handleOpenStore={handleOpenStore}
+            handleShowOnMap={handleShowOnMap}
+            loading={loading}
+            normalizedResults={normalizedResults}
+            setActiveId={setActiveId}
+            showEmptyState={showEmptyState}
+            tooShort={tooShort}
+            warmStorePage={warmStorePage}
+          />
+        </ErrorBoundary>
       </div>
 
       {/* Bottom Sheet removed for direct navigation */}

@@ -1,5 +1,16 @@
 {
+"scripts": {
+  "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run open\" \"npm run health:wait\"",
+  "dev:backend": "cd prototype/backend && npm run dev",
+  "dev:frontend": "cd frontend && npm run dev",
+  "open": "sleep 5 && open http://localhost:3000",
+  "health": "curl http://localhost:5050/",
+  "health:wait": "sleep 4 && curl http://localhost:5050/",
+  "seed:dev": "cd prototype/backend && npm run seed",
+  "dev:fresh": "npm run seed:dev && npm run dev"
+},
   "dependencies": {
+    "concurrently": "^9.2.1",
     "leaflet": "^1.9.4",
     "react-leaflet": "^5.0.0"
   }

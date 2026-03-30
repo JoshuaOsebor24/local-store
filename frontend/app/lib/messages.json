@@ -1,0 +1,29 @@
+{
+  "auth": {
+    "signup": {
+      "emailExists": "This email is already registered. Try logging in instead.",
+      "success": "Account created successfully.",
+      "failed": "Couldn't create account right now. Please try again."
+    },
+    "login": {
+      "invalidCredentials": "Invalid email or password.",
+      "success": "Welcome back!",
+      "failed": "Login failed. Please try again."
+    },
+    "general": {
+      "networkError": "Network error. Please check your connection.",
+      "serverError": "Something went wrong. Please try again later."
+    }
+  },
+  "app": {
+    "loading": "Loading...",
+    "genericError": "Something went wrong. Please try again later.",
+    "searchLoadFailed": "Couldn't load results. Try again.",
+    "noSavedStoresTitle": "No saved stores yet.",
+    "noSavedStoresBody": "Start exploring and save stores you like.",
+    "noProductsTitle": "No products yet.",
+    "noProductsBody": "Products will appear here.",
+    "noSearchProductsTitle": "No products match that search.",
+    "noSearchProductsBody": "Try another search."
+  }
+}

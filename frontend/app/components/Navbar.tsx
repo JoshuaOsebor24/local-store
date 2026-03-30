@@ -1,8 +1,19 @@
 "use client";
 
 import Link from "next/link";
+import { useAuthState } from "../lib/auth";
+import { getAuthRoleCapabilities, getChatNavigationItem } from "../lib/roles";
 
 export default function Navbar() {
+  const authState = useAuthState();
+  const roleCapabilities = getAuthRoleCapabilities(authState);
+  const chatNavigationItem = getChatNavigationItem(roleCapabilities);
+  const profileHref = roleCapabilities.isAuthenticated ? "/profile" : "/register";
+  const settingsHref = profileHref === "/profile" ? "/profile?view=settings" : "/register";
+  const myStoreHref = roleCapabilities.shouldShowMyStore && roleCapabilities.primaryStoreId
+    ? `/store/${roleCapabilities.primaryStoreId}`
+    : "/store-mode";
+
   return (
     <nav
       style={{
@@ -27,23 +38,27 @@ export default function Navbar() {
       </Link>
 
       <div style={{ display: "flex", gap: "16px" }}>
-        <Link href="/" style={{ textDecoration: "none", color: "black" }}>
-          Home
+        <Link href={profileHref} style={{ textDecoration: "none", color: "black" }}>
+          Profile
         </Link>
-        <Link href="/login" style={{ textDecoration: "none", color: "black" }}>
-          Login
+        {chatNavigationItem ? (
+          <Link href={chatNavigationItem.href} style={{ textDecoration: "none", color: "black" }}>
+            {chatNavigationItem.label}
+          </Link>
+        ) : null}
+        {roleCapabilities.shouldShowMyStore ? (
+          <Link href={myStoreHref} style={{ textDecoration: "none", color: "black" }}>
+            My Store
+          </Link>
+        ) : null}
+        <Link href="/saved-stores" style={{ textDecoration: "none", color: "black" }}>
+          Saved Stores
         </Link>
-        <Link href="/signup" style={{ textDecoration: "none", color: "black" }}>
-          Signup
+        <Link href={settingsHref} style={{ textDecoration: "none", color: "black" }}>
+          Settings
         </Link>
-        <Link href="/saved" style={{ textDecoration: "none", color: "black" }}>
-          Saved
-        </Link>
-        <Link
-          href="/dashboard"
-          style={{ textDecoration: "none", color: "black" }}
-        >
-          Dashboard
+        <Link href="/help" style={{ textDecoration: "none", color: "black" }}>
+          Help
         </Link>
       </div>
     </nav>

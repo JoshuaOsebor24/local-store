@@ -9,6 +9,7 @@ export type StoreData = {
   verified: boolean;
   subscription_tier: number | null;
   image_url: string | null;
+  header_images?: Array<string | null> | null;
   rating?: number | null;
   review_count?: number | null;
   delivery_fee?: number | string | null;

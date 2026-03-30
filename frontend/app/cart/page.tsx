@@ -1,18 +1,23 @@
 "use client";
 
 import Link from "next/link";
+import BackButton from "../components/BackButton";
+import { isAuthHomeOnlyTestMode, TestModeDisabledPage } from "../lib/testMode";
 
 export default function CartPage() {
+  if (isAuthHomeOnlyTestMode()) {
+    return <TestModeDisabledPage pageLabel="Cart" />;
+  }
+
   return (
     <main className="min-h-screen bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-slate-100">
       <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-12">
         <header className="flex items-center justify-between">
-          <Link
-            href="/"
+          <BackButton
             className="rounded-full border border-slate-700 bg-slate-800/70 px-4 py-2 text-sm font-semibold text-slate-100 shadow-sm transition hover:border-slate-500 active:scale-95"
           >
             ← Back
-          </Link>
+          </BackButton>
           <span className="text-xs uppercase tracking-[0.2em] text-slate-400">
             Cart
           </span>

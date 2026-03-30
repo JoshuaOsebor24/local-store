@@ -2,6 +2,7 @@
 // - Verifies a Bearer JWT on incoming requests
 // - Attaches decoded user payload to `req.user` when valid
 const jwt = require("jsonwebtoken");
+const { sendError } = require("../utils/apiResponse");
 
 const authMiddleware = (req, res, next) => {
   try {
@@ -9,16 +10,16 @@ const authMiddleware = (req, res, next) => {
     const authHeader = req.headers.authorization;
 
     if (!authHeader) {
-      return res.status(401).json({
-        message: "No token provided",
+      return sendError(res, 401, "Not authenticated", {
+        message: "Not authenticated",
       });
     }
 
     const token = authHeader.split(" ")[1];
 
     if (!token) {
-      return res.status(401).json({
-        message: "Invalid token format",
+      return sendError(res, 401, "Not authenticated", {
+        message: "Not authenticated",
       });
     }
 
@@ -31,8 +32,8 @@ const authMiddleware = (req, res, next) => {
     next();
   } catch (error) {
     // Any error -> unauthorized (invalid or expired token)
-    return res.status(401).json({
-      message: "Invalid or expired token",
+    return sendError(res, 401, "Not authenticated", {
+      message: "Not authenticated",
     });
   }
 };
